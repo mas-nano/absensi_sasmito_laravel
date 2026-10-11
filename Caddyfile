@@ -31,8 +31,8 @@
 
       rewrite * /absen{path}
       header X-Storage-Proxy "1"
-      reverse_proxy https://s3.absensi.ptsasmito.com {
-        header_up Host s3.absensi.ptsasmito.com
+      reverse_proxy https://s3-absensi.ptsasmito.com {
+        header_up Host s3-absensi.ptsasmito.com
       }
     }
 
