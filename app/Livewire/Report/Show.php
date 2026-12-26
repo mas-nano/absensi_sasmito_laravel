@@ -48,8 +48,9 @@ class Show extends Component
     {
         if ($property == 'dates') {
             if (is_array($value)) {
-                $this->dates = array_map(function ($val) {
-                    return Carbon::parse($val)->setTimezone('Asia/Jakarta')->toDateString();
+                $tz = $this->project->timezone ?: config('app.timezone', 'Asia/Jakarta');
+                $this->dates = array_map(function ($val) use ($tz) {
+                    return Carbon::parse($val)->setTimezone($tz)->toDateString();
                 }, $value);
                 // dd($this->dates);
             }
@@ -65,10 +66,12 @@ class Show extends Component
 
     public function render()
     {
+        $tz = $this->project->timezone ?: config('app.timezone', 'Asia/Jakarta');
+
         $listDates = [];
         if ($this->dates) {
-            $listDates = array_map(function ($val) {
-                return $val->setTimezone('Asia/Jakarta')->toDateString();
+            $listDates = array_map(function ($val) use ($tz) {
+                return $val->setTimezone($tz)->toDateString();
             }, CarbonPeriod::create($this->dates[0], $this->dates[1])->toArray());
         } else {
             for ($i = 1; $i <= date('t'); $i++) {
@@ -76,10 +79,10 @@ class Show extends Component
             }
         }
 
-        $users = User::with(['profile', 'attendances' => function ($query) {
+        $users = User::with(['profile', 'attendances' => function ($query) use ($tz) {
             $query->where('project_id', $this->project->id)
-                ->where('date', '>=', $this->dates ? Carbon::parse($this->dates[0])->subDay()->setTimezone('Asia/Jakarta')->toDateString() : Carbon::now()->format('Y-m-01'))
-                ->where('date', '<=', $this->dates ? Carbon::parse($this->dates[1])->setTimezone('Asia/Jakarta')->toDateString() : Carbon::now()->format('Y-m-t'));
+                ->where('date', '>=', $this->dates ? Carbon::parse($this->dates[0])->subDay()->setTimezone($tz)->toDateString() : Carbon::now($tz)->format('Y-m-01'))
+                ->where('date', '<=', $this->dates ? Carbon::parse($this->dates[1])->setTimezone($tz)->toDateString() : Carbon::now($tz)->format('Y-m-t'));
         }, 'leaves' => function ($query) {
             $query->where('project_id', $this->project->id)->whereIn('type', ['Dinas Luar', 'Sakit', 'Lainnya'])->where('status', 2);
         }])->where('project_id', $this->project->id)->where('role_id', '!=', 2)->get();
@@ -111,143 +114,64 @@ class Show extends Component
                     //     ->first();
 
                     // if ($overtimeExist) {
+                    $attendanceInAt = $attendanceIn->created_at->copy()->setTimezone($tz);
+                    $attendanceOutAt = $attendanceOut->created_at->copy()->setTimezone($tz);
+                    $dayOfWeek = Carbon::parse($value, $tz)->dayOfWeek;
+
                     foreach ($overtimeLimits as $key => $overtimeLimit) {
-                        if ($timeLimit > '00:00') {
-                            if (
-                                Carbon::parse($overtimeLimit->check_out_time_limit) <=
-                                Carbon::parse($timeLimit) &&
-                                Carbon::parse($overtimeLimit->check_out_time_limit) >=
-                                Carbon::parse('00:00')
-                            ) {
-                                if (
-                                    (Carbon::parse($attendanceOut->created_at) <=
-                                        Carbon::parse($value . ' ' . $overtimeLimit->check_out_time_limit)->addDay() &&
-                                        collect(json_decode($overtimeLimit->days, true))->contains(Carbon::parse($value)->dayOfWeek)) ||
-                                    $overtimeLimits->count() ==
-                                    $key + 1
-                                ) {
-                                    // $console->writeln('tengah-tengah ' . $o->multiply . ' ' . $o->id);
-                                    $minusMultiplies = MinusMultiply::query()
-                                        ->where('project_id', $this->project->id)
-                                        ->where('minus_time_limit', '<', $attendanceIn->created_at->format('H:i'))
-                                        ->when($attendanceIn->created_at->format('H:i') > $timeLimit, function ($query) use ($timeLimit) {
-                                            return $query
-                                                ->where('minus_time_limit', '>=', $timeLimit);
-                                        })
-                                        ->whereJsonContains('days', Carbon::parse($value)->dayOfWeek)
-                                        ->orderBy('minus', 'desc')
-                                        ->first();
-
-                                    // Ambil out dari hari sebelum date berjalan. Cek apakah out nya lebih dari jam 1.
-                                    // Jika iya, cek lagi apakah in pada date berjalan lebih dari out kemarin + 8 jam.
-                                    // Jika iya, minus multiply.
-                                    // 8 jam dan jam 1 ambil dari DB di tabel project
-                                    $attendanceOutYesterday = $user->attendances->where('date', Carbon::parse($value)->subDay()->toDateString())->where('type', 'out')->first();
-                                    if (
-                                        $this->project->start_tolerance_overtime !== null &&
-                                        $this->project->duration_tolerance_overtime !== null &&
-                                        $attendanceOutYesterday &&
-                                        $attendanceOutYesterday->created_at->format('H:i') > $this->project->start_tolerance_overtime
-                                    ) {
-                                        if (!Carbon::parse($attendanceIn->created_at)->gt(Carbon::parse($attendanceOutYesterday->created_at)->addHours($this->project->duration_tolerance_overtime))) {
-                                            $minusMultiplies = null;
-                                        }
-                                    }
-                                    $minus = 0;
-                                    if (Carbon::parse($value)->toDateString() != '2026-02-05') {
-                                        $minus = $minusMultiplies?->minus;
-                                    }
-                                    $multiply = $overtimeLimit->multiply - $minus;
-                                    if ($multiply < 0) $multiply = 0;
-                                    break;
-                                }
-                            } else {
-                                if (
-                                    (Carbon::parse($attendanceOut->created_at) <=
-                                        Carbon::parse($value . ' ' . $overtimeLimit->check_out_time_limit) &&
-                                        collect(json_decode($overtimeLimit->days, true))->contains(Carbon::parse($value)->dayOfWeek)) ||
-                                    $overtimeLimits->count() ==
-                                    $key + 1
-                                ) {
-                                    // $console->writeln('ga di tengah ' . $o->multiply . ' ' . $o->id);
-                                    $minusMultiplies = MinusMultiply::query()
-                                        ->where('project_id', $this->project->id)
-                                        ->where('minus_time_limit', '<', $attendanceIn->created_at->format('H:i'))
-                                        ->when($attendanceIn->created_at->format('H:i') > $timeLimit, function ($query) use ($timeLimit) {
-                                            return $query
-                                                ->where('minus_time_limit', '>=', $timeLimit);
-                                        })
-                                        ->whereJsonContains('days', Carbon::parse($value)->dayOfWeek)
-                                        ->orderBy('minus', 'desc')
-                                        ->first();
-
-                                    // Ambil out dari hari sebelum date berjalan. Cek apakah out nya lebih dari jam 1.
-                                    // Jika iya, cek lagi apakah in pada date berjalan lebih dari out kemarin + 8 jam.
-                                    // Jika iya, minus multiply.
-                                    // 8 jam dan jam 1 ambil dari DB di tabel project
-                                    $attendanceOutYesterday = $user->attendances->where('date', Carbon::parse($value)->subDay()->toDateString())->where('type', 'out')->first();
-                                    if (
-                                        $this->project->start_tolerance_overtime !== null &&
-                                        $this->project->duration_tolerance_overtime !== null &&
-                                        $attendanceOutYesterday &&
-                                        $attendanceOutYesterday->created_at->format('H:i') > $this->project->start_tolerance_overtime
-                                    ) {
-                                        if (!Carbon::parse($attendanceIn->created_at)->gt(Carbon::parse($attendanceOutYesterday->created_at)->addHours($this->project->duration_tolerance_overtime))) {
-                                            $minusMultiplies = null;
-                                        }
-                                    }
-                                    $minus = 0;
-                                    if (Carbon::parse($value)->toDateString() != '2026-02-05') {
-                                        $minus = $minusMultiplies?->minus;
-                                    }
-                                    $multiply = $overtimeLimit->multiply - $minus;
-                                    if ($multiply < 0) $multiply = 0;
-                                    break;
-                                }
-                            }
+                        $limitTime = Carbon::parse($overtimeLimit->check_out_time_limit, $tz);
+                        if (
+                            $timeLimit > '00:00' &&
+                            $limitTime->lte(Carbon::parse($timeLimit, $tz)) &&
+                            $limitTime->gte(Carbon::parse('00:00', $tz))
+                        ) {
+                            $limitAt = Carbon::parse($value . ' ' . $overtimeLimit->check_out_time_limit, $tz)->addDay();
                         } else {
-                            if (
-                                (Carbon::parse($attendanceOut->created_at) <=
-                                    Carbon::parse($value . ' ' . $overtimeLimit->check_out_time_limit) &&
-                                    collect(json_decode($overtimeLimit->days, true))->contains(Carbon::parse($value)->dayOfWeek)) ||
-                                $overtimeLimits->count() ==
-                                $key + 1
-                            ) {
-                                // $console->writeln('kur den timelimit ' . $o->multiply . ' ' . $o->id);
-                                $minusMultiplies = MinusMultiply::query()
-                                    ->where('project_id', $this->project->id)
-                                    ->where('minus_time_limit', '<', $attendanceIn->created_at->format('H:i'))
-                                    ->when($attendanceIn->created_at->format('H:i') > $timeLimit, function ($query) use ($timeLimit) {
-                                        return $query
-                                            ->where('minus_time_limit', '>=', $timeLimit);
-                                    })
-                                    ->whereJsonContains('days', Carbon::parse($value)->dayOfWeek)
-                                    ->orderBy('minus', 'desc')
-                                    ->first();
+                            $limitAt = Carbon::parse($value . ' ' . $overtimeLimit->check_out_time_limit, $tz);
+                        }
 
-                                // Ambil out dari hari sebelum date berjalan. Cek apakah out nya lebih dari jam 1.
-                                // Jika iya, cek lagi apakah in pada date berjalan lebih dari out kemarin + 8 jam.
-                                // Jika iya, minus multiply.
-                                // 8 jam dan jam 1 ambil dari DB di tabel project
-                                $attendanceOutYesterday = $user->attendances->where('date', Carbon::parse($value)->subDay()->toDateString())->where('type', 'out')->first();
-                                if (
-                                    $this->project->start_tolerance_overtime !== null &&
-                                    $this->project->duration_tolerance_overtime !== null &&
-                                    $attendanceOutYesterday &&
-                                    $attendanceOutYesterday->created_at->format('H:i') > $this->project->start_tolerance_overtime
-                                ) {
-                                    if (!Carbon::parse($attendanceIn->created_at)->gt(Carbon::parse($attendanceOutYesterday->created_at)->addHours($this->project->duration_tolerance_overtime))) {
+                        if (
+                            ($attendanceOutAt->lte($limitAt) &&
+                                collect(json_decode($overtimeLimit->days, true))->contains($dayOfWeek)) ||
+                            $overtimeLimits->count() ==
+                            $key + 1
+                        ) {
+                            $attendanceInTime = $attendanceInAt->format('H:i');
+                            $minusMultiplies = MinusMultiply::query()
+                                ->where('project_id', $this->project->id)
+                                ->where('minus_time_limit', '<', $attendanceInTime)
+                                ->when($attendanceInTime > $timeLimit, function ($query) use ($timeLimit) {
+                                    return $query
+                                        ->where('minus_time_limit', '>=', $timeLimit);
+                                })
+                                ->whereJsonContains('days', $dayOfWeek)
+                                ->orderBy('minus', 'desc')
+                                ->first();
+
+                            // Ambil out dari hari sebelum date berjalan. Cek apakah out nya lebih dari jam 1.
+                            // Jika iya, cek lagi apakah in pada date berjalan lebih dari out kemarin + 8 jam.
+                            // Jika iya, minus multiply.
+                            // 8 jam dan jam 1 ambil dari DB di tabel project
+                            $attendanceOutYesterday = $user->attendances->where('date', Carbon::parse($value, $tz)->subDay()->toDateString())->where('type', 'out')->first();
+                            if (
+                                $this->project->start_tolerance_overtime !== null &&
+                                $this->project->duration_tolerance_overtime !== null &&
+                                $attendanceOutYesterday
+                            ) {
+                                $attendanceOutYesterdayAt = $attendanceOutYesterday->created_at->copy()->setTimezone($tz);
+                                if ($attendanceOutYesterdayAt->format('H:i') > $this->project->start_tolerance_overtime) {
+                                    if (!$attendanceInAt->gt($attendanceOutYesterdayAt->copy()->addHours($this->project->duration_tolerance_overtime))) {
                                         $minusMultiplies = null;
                                     }
                                 }
-                                $minus = 0;
-                                if (Carbon::parse($value)->toDateString() != '2026-02-05') {
-                                    $minus = $minusMultiplies?->minus;
-                                }
-                                $multiply = $overtimeLimit->multiply - $minus;
-                                if ($multiply < 0) $multiply = 0;
-                                break;
                             }
+                            $minus = 0;
+                            if (Carbon::parse($value, $tz)->toDateString() != '2026-02-05') {
+                                $minus = $minusMultiplies?->minus ?? 0;
+                            }
+                            $multiply = $overtimeLimit->multiply - $minus;
+                            if ($multiply < 0) $multiply = 0;
+                            break;
                         }
                     }
                     // }
